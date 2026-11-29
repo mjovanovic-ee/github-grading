@@ -1,0 +1,36 @@
+{
+  "name": "api",
+  "private": true,
+  "scripts": {
+    "razvoj": "next dev -p 4001",
+    "izgradnja": "next build",
+    "pokretanje": "next start -p 4001",
+    "prisma:provera": "prisma validate",
+    "prisma:formatiraj": "prisma format",
+    "prisma:generisi": "prisma generate",
+    "migracije:primeni": "prisma migrate deploy",
+    "migracije:status": "prisma migrate status",
+    "migracije:nova": "prisma migrate dev --name",
+    "baza:pocetni-podaci": "prisma db seed"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "dotenv": "17.2.3",
+    "prisma": "7.10.1",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@octokit/rest": "22.0.1",
+    "@prisma/adapter-mariadb": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "bcryptjs": "3.0.3",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "swagger-ui-dist": "5.36.0",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  }
+}
