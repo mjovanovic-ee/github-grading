@@ -1,0 +1,347 @@
+// Sema baze platforme za pregled i ocenjivanje studentskih projekata.
+// Svi nazivi su na srpskom, latinicom bez dijakritika.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generisano/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+// ---------------------------------------------------------------------------
+// Enumeracije
+// ---------------------------------------------------------------------------
+
+enum Uloga {
+  ADMIN
+  NASTAVNIK
+  STUDENT
+}
+
+enum StatusPrijave {
+  NA_CEKANJU
+  ODOBRENA
+  ODBIJENA
+}
+
+enum StatusSinhronizacije {
+  NIJE_POKRENUTA
+  U_TOKU
+  USPESNA
+  NEUSPESNA
+}
+
+enum StanjePullZahteva {
+  OTVOREN
+  ZATVOREN
+  SPOJEN
+}
+
+enum StanjeTiketa {
+  OTVOREN
+  ZATVOREN
+}
+
+enum StatusOcene {
+  NACRT
+  OBJAVLJENA
+}
+
+// ---------------------------------------------------------------------------
+// Korisnici i autentifikacija
+// ---------------------------------------------------------------------------
+
+model Korisnik {
+  id                  Int      @id @default(autoincrement())
+  email               String   @unique @db.VarChar(191)
+  lozinkaHash         String   @db.VarChar(255)
+  ime                 String   @db.VarChar(100)
+  prezime             String   @db.VarChar(100)
+  uloga               Uloga    @default(STUDENT)
+  aktivan             Boolean  @default(true)
+  githubKorisnickoIme String?  @unique @db.VarChar(39)
+  datumKreiranja      DateTime @default(now())
+  datumIzmene         DateTime @updatedAt
+
+  sesije                   Sesija[]
+  predmetiKojePredaje      PredmetNastavnik[]
+  upisiNaPredmete          UpisNaPredmet[]    @relation("UpisaniStudent")
+  upisiKojeJeIzvrsio       UpisNaPredmet[]    @relation("NastavnikKojiUpisuje")
+  kreiraniTimovi           Tim[]
+  clanstvaUTimovima        ClanTima[]
+  pregledaniRepozitorijumi Repozitorijum[]
+  komitovi                 Komit[]
+  pullZahtevi              PullZahtev[]
+  tiketi                   Tiket[]
+  dateOcene                Ocena[]
+  komentari                Komentar[]
+}
+
+model Sesija {
+  id             Int      @id @default(autoincrement())
+  tokenHash      String   @unique @db.VarChar(64)
+  korisnikId     Int
+  istice         DateTime
+  datumKreiranja DateTime @default(now())
+
+  korisnik Korisnik @relation(fields: [korisnikId], references: [id], onDelete: Cascade)
+
+  @@index([korisnikId])
+}
+
+// ---------------------------------------------------------------------------
+// Predmeti i zadaci
+// ---------------------------------------------------------------------------
+
+model Predmet {
+  id             Int      @id @default(autoincrement())
+  sifra          String   @unique @db.VarChar(20)
+  naziv          String   @db.VarChar(150)
+  opis           String?  @db.Text
+  skolskaGodina  String   @db.VarChar(9) // npr. "2026/2027"
+  datumKreiranja DateTime @default(now())
+  datumIzmene    DateTime @updatedAt
+
+  nastavnici PredmetNastavnik[]
+  upisi      UpisNaPredmet[]
+  zadaci     Zadatak[]
+}
+
+model PredmetNastavnik {
+  predmetId   Int
+  nastavnikId Int
+
+  predmet   Predmet  @relation(fields: [predmetId], references: [id], onDelete: Cascade)
+  nastavnik Korisnik @relation(fields: [nastavnikId], references: [id], onDelete: Cascade)
+
+  @@id([predmetId, nastavnikId])
+  @@index([nastavnikId])
+}
+
+model UpisNaPredmet {
+  predmetId  Int
+  studentId  Int
+  upisaoId   Int
+  datumUpisa DateTime @default(now())
+
+  predmet Predmet  @relation(fields: [predmetId], references: [id], onDelete: Cascade)
+  student Korisnik @relation("UpisaniStudent", fields: [studentId], references: [id], onDelete: Cascade)
+  upisao  Korisnik @relation("NastavnikKojiUpisuje", fields: [upisaoId], references: [id], onDelete: Restrict)
+
+  @@id([predmetId, studentId])
+  @@index([studentId])
+  @@index([upisaoId])
+}
+
+model Zadatak {
+  id               Int      @id @default(autoincrement())
+  predmetId        Int
+  naslov           String   @db.VarChar(200)
+  opis             String   @db.Text
+  rok              DateTime
+  maksVelicinaTima Int      @default(4)
+  datumKreiranja   DateTime @default(now())
+  datumIzmene      DateTime @updatedAt
+
+  predmet     Predmet             @relation(fields: [predmetId], references: [id], onDelete: Cascade)
+  kriterijumi KriterijumRubrike[]
+  timovi      Tim[]
+  clanovi     ClanTima[]
+
+  @@index([predmetId])
+}
+
+model KriterijumRubrike {
+  id        Int     @id @default(autoincrement())
+  zadatakId Int
+  naziv     String  @db.VarChar(150)
+  opis      String? @db.Text
+  maksPoena Int
+  redosled  Int     @default(0)
+
+  zadatak Zadatak       @relation(fields: [zadatakId], references: [id], onDelete: Cascade)
+  stavke  StavkaOcene[]
+
+  @@index([zadatakId])
+}
+
+// ---------------------------------------------------------------------------
+// Timovi i repozitorijum
+// ---------------------------------------------------------------------------
+
+model Tim {
+  id             Int      @id @default(autoincrement())
+  zadatakId      Int
+  naziv          String   @db.VarChar(100)
+  kreiraoId      Int
+  datumKreiranja DateTime @default(now())
+
+  zadatak       Zadatak        @relation(fields: [zadatakId], references: [id], onDelete: Cascade)
+  kreirao       Korisnik       @relation(fields: [kreiraoId], references: [id], onDelete: Restrict)
+  clanovi       ClanTima[]
+  repozitorijum Repozitorijum?
+  ocena         Ocena?
+  komentari     Komentar[]
+
+  @@unique([zadatakId, naziv])
+  // Potrebno da bi ClanTima mogao da referencira par (id, zadatakId).
+  @@unique([id, zadatakId])
+  @@index([kreiraoId])
+}
+
+model ClanTima {
+  id                 Int      @id @default(autoincrement())
+  timId              Int
+  korisnikId         Int
+  // Denormalizovano iz Tim-a da bi baza garantovala "najvise 1 tim po zadatku".
+  zadatakId          Int
+  datumPridruzivanja DateTime @default(now())
+
+  // Slozeni spoljni kljuc garantuje da zadatakId odgovara zadatku tima.
+  tim      Tim      @relation(fields: [timId, zadatakId], references: [id, zadatakId], onDelete: Cascade)
+  korisnik Korisnik @relation(fields: [korisnikId], references: [id], onDelete: Cascade)
+  zadatak  Zadatak  @relation(fields: [zadatakId], references: [id], onDelete: Cascade)
+
+  @@unique([timId, korisnikId])
+  @@unique([zadatakId, korisnikId])
+  @@index([korisnikId])
+}
+
+model Repozitorijum {
+  id       Int     @id @default(autoincrement())
+  timId    Int     @unique
+  vlasnik  String  @db.VarChar(39)
+  naziv    String  @db.VarChar(100)
+  adresa   String  @db.VarChar(255)
+  githubId BigInt? @unique
+
+  statusPrijave   StatusPrijave @default(NA_CEKANJU)
+  razlogOdbijanja String?       @db.Text
+  datumPrijave    DateTime      @default(now())
+  kasni           Boolean       @default(false)
+  pregledaoId     Int?
+  datumPregleda   DateTime?
+
+  statusSinhronizacije    StatusSinhronizacije @default(NIJE_POKRENUTA)
+  poslednjaSinhronizacija DateTime?
+  greskaSinhronizacije    String?              @db.Text
+
+  tim         Tim          @relation(fields: [timId], references: [id], onDelete: Cascade)
+  pregledao   Korisnik?    @relation(fields: [pregledaoId], references: [id], onDelete: SetNull)
+  komitovi    Komit[]
+  pullZahtevi PullZahtev[]
+  tiketi      Tiket[]
+
+  @@unique([vlasnik, naziv])
+  @@index([pregledaoId])
+}
+
+// ---------------------------------------------------------------------------
+// GitHub metrike (sirovi podaci)
+// ---------------------------------------------------------------------------
+
+model Komit {
+  id              Int      @id @default(autoincrement())
+  repozitorijumId Int
+  hash            String   @db.Char(40)
+  poruka          String   @db.Text
+  autorGithubIme  String?  @db.VarChar(39)
+  autorId         Int?
+  dodateLinije    Int      @default(0)
+  obrisaneLinije  Int      @default(0)
+  vremeKomita     DateTime
+
+  repozitorijum Repozitorijum @relation(fields: [repozitorijumId], references: [id], onDelete: Cascade)
+  autor         Korisnik?     @relation(fields: [autorId], references: [id], onDelete: SetNull)
+
+  @@unique([repozitorijumId, hash])
+  @@index([autorId])
+}
+
+model PullZahtev {
+  id              Int               @id @default(autoincrement())
+  repozitorijumId Int
+  broj            Int
+  naslov          String            @db.VarChar(255)
+  stanje          StanjePullZahteva
+  autorGithubIme  String            @db.VarChar(39)
+  autorId         Int?
+  datumOtvaranja  DateTime
+  datumSpajanja   DateTime?
+  datumZatvaranja DateTime?
+
+  repozitorijum Repozitorijum @relation(fields: [repozitorijumId], references: [id], onDelete: Cascade)
+  autor         Korisnik?     @relation(fields: [autorId], references: [id], onDelete: SetNull)
+
+  @@unique([repozitorijumId, broj])
+  @@index([autorId])
+}
+
+model Tiket {
+  id              Int          @id @default(autoincrement())
+  repozitorijumId Int
+  broj            Int
+  naslov          String       @db.VarChar(255)
+  stanje          StanjeTiketa
+  autorGithubIme  String       @db.VarChar(39)
+  autorId         Int?
+  datumOtvaranja  DateTime
+  datumZatvaranja DateTime?
+
+  repozitorijum Repozitorijum @relation(fields: [repozitorijumId], references: [id], onDelete: Cascade)
+  autor         Korisnik?     @relation(fields: [autorId], references: [id], onDelete: SetNull)
+
+  @@unique([repozitorijumId, broj])
+  @@index([autorId])
+}
+
+// ---------------------------------------------------------------------------
+// Ocenjivanje
+// ---------------------------------------------------------------------------
+
+model Ocena {
+  id             Int         @id @default(autoincrement())
+  timId          Int         @unique
+  ocenioId       Int
+  status         StatusOcene @default(NACRT)
+  ukupnoPoena    Int         @default(0)
+  datumObjave    DateTime?
+  datumKreiranja DateTime    @default(now())
+  datumIzmene    DateTime    @updatedAt
+
+  tim    Tim           @relation(fields: [timId], references: [id], onDelete: Cascade)
+  ocenio Korisnik      @relation(fields: [ocenioId], references: [id], onDelete: Restrict)
+  stavke StavkaOcene[]
+
+  @@index([ocenioId])
+}
+
+model StavkaOcene {
+  id           Int @id @default(autoincrement())
+  ocenaId      Int
+  kriterijumId Int
+  poeni        Int
+
+  ocena      Ocena             @relation(fields: [ocenaId], references: [id], onDelete: Cascade)
+  kriterijum KriterijumRubrike @relation(fields: [kriterijumId], references: [id], onDelete: Restrict)
+
+  @@unique([ocenaId, kriterijumId])
+  @@index([kriterijumId])
+}
+
+model Komentar {
+  id             Int      @id @default(autoincrement())
+  timId          Int
+  autorId        Int
+  sadrzaj        String   @db.Text
+  datumKreiranja DateTime @default(now())
+  datumIzmene    DateTime @updatedAt
+
+  tim   Tim      @relation(fields: [timId], references: [id], onDelete: Cascade)
+  autor Korisnik @relation(fields: [autorId], references: [id], onDelete: Restrict)
+
+  @@index([timId])
+  @@index([autorId])
+}
