@@ -1,0 +1,17 @@
+services:
+  baza:
+    image: mysql:8.4
+    container_name: ocenjivanje-baza
+    environment:
+      MYSQL_ROOT_PASSWORD: koren
+      MYSQL_DATABASE: ocenjivanje
+      MYSQL_USER: ocenjivanje
+      MYSQL_PASSWORD: ocenjivanje
+    ports:
+      - "3306:3306"
+    volumes:
+      - podaci-baze:/var/lib/mysql
+      - ./baza/inicijalizacija.sql:/docker-entrypoint-initdb.d/inicijalizacija.sql:ro
+
+volumes:
+  podaci-baze:

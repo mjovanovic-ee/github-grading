@@ -1,0 +1,9 @@
+packages:
+  - "aplikacije/*"
+
+allowBuilds:
+  "@prisma/engines": true
+  # Telemetrija koju povlaci swagger-ui-dist; nije potrebna za rad.
+  "@scarf/scarf": false
+  esbuild: true
+  prisma: true

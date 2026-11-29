@@ -1,0 +1,8 @@
+node_modules/
+.next/
+.env
+aplikacije/api/src/generisano/
+.idea/
+next-env.d.ts
+*.tsbuildinfo
+AGENTS.md
