@@ -1,0 +1,1752 @@
+openapi: 3.1.0
+info:
+  title: Platforma za pregled i ocenjivanje studentskih projekata
+  version: 1.0.0
+  description: |
+    REST API platforme na kojoj studenti prijavljuju GitHub repozitorijume timskih projekata,
+    sistem preko GitHub API-ja prikuplja metrike (komitovi, pull zahtevi, tiketi), a nastavnik
+    ocenjuje timove po rubrici i ostavlja komentare.
+
+    **Format odgovora.** Svaki odgovor je JSON:
+    - uspeh: `{ "uspeh": true, "podaci": ... }`
+    - greska: `{ "uspeh": false, "greska": { "kod", "poruka", "detalji"? } }`
+
+    **Autentifikacija.** Posle prijave (`POST /api/autentifikacija/prijava`) token se salje u zaglavlju
+    `Authorization: Bearer <token>`. Sesija traje 24 sata.
+
+    **Uloge.** `ADMIN`, `NASTAVNIK`, `STUDENT`. "Nastavnik predmeta" znaci nastavnik koji predaje dati
+    predmet; admin ima sva njegova prava.
+
+    **Liste** sa paginacijom vracaju `{ stavke, ukupno, stranica, poStranici }`.
+servers:
+  - url: http://localhost:4001
+    description: Lokalni razvoj
+
+tags:
+  - name: Sistem
+  - name: Autentifikacija
+  - name: Korisnici
+  - name: Predmeti
+  - name: Zadaci i rubrika
+  - name: Timovi
+  - name: Repozitorijumi
+  - name: Metrike
+  - name: Ocene
+  - name: Komentari
+
+security:
+  - token: []
+
+paths:
+  /api/zdravlje:
+    get:
+      tags: [Sistem]
+      summary: Provera rada API-ja i baze
+      security: []
+      responses:
+        "200":
+          description: API radi i baza je dostupna.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uspeh: { const: true }
+                  podaci:
+                    type: object
+                    properties:
+                      status: { type: string, example: ispravno }
+                      baza: { type: string, example: dostupna }
+
+  # ---------------------------------------------------------------- Autentifikacija
+  /api/autentifikacija/registracija:
+    post:
+      tags: [Autentifikacija]
+      summary: Registracija (uvek kao STUDENT)
+      description: Pravi nalog sa ulogom STUDENT i odmah prijavljuje korisnika. Ulogu kasnije menja admin.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZahtevRegistracije" }
+      responses:
+        "201":
+          description: Nalog je napravljen.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorPrijave" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/autentifikacija/prijava:
+    post:
+      tags: [Autentifikacija]
+      summary: Prijava
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, lozinka]
+              properties:
+                email: { type: string, format: email, example: admin@ocenjivanje.rs }
+                lozinka: { type: string, example: Lozinka123! }
+      responses:
+        "200":
+          description: Uspesna prijava.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorPrijave" }
+        "401": { $ref: "#/components/responses/Neautorizovan" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/autentifikacija/odjava:
+    post:
+      tags: [Autentifikacija]
+      summary: Odjava (brise trenutnu sesiju)
+      responses:
+        "200": { $ref: "#/components/responses/Poruka" }
+        "401": { $ref: "#/components/responses/Neautorizovan" }
+
+  /api/autentifikacija/ja:
+    get:
+      tags: [Autentifikacija]
+      summary: Podaci o prijavljenom korisniku
+      responses:
+        "200":
+          description: Prijavljeni korisnik.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorKorisnik" }
+        "401": { $ref: "#/components/responses/Neautorizovan" }
+    patch:
+      tags: [Autentifikacija]
+      summary: Izmena sopstvenog profila
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                ime: { type: string, maxLength: 100 }
+                prezime: { type: string, maxLength: 100 }
+                githubKorisnickoIme:
+                  type: [string, "null"]
+                  maxLength: 39
+                  description: GitHub korisnicko ime; komitovi se povezuju sa korisnikom preko njega.
+      responses:
+        "200":
+          description: Izmenjen profil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorKorisnik" }
+        "401": { $ref: "#/components/responses/Neautorizovan" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/autentifikacija/ja/zadaci:
+    get:
+      tags: [Autentifikacija]
+      summary: Zadaci i timovi prijavljenog studenta (STUDENT)
+      description: |
+        Svi zadaci sa predmeta na koje je student upisan (po roku), uz njegov tim na svakom zadatku
+        (`tim: null` ako jos nema tim). Ocena tima je vidljiva samo kada je objavljena.
+      responses:
+        "200":
+          description: Zadaci studenta.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uspeh: { const: true }
+                  podaci: { type: array, items: { $ref: "#/components/schemas/ZadatakStudenta" } }
+        "401": { $ref: "#/components/responses/Neautorizovan" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+
+  # ---------------------------------------------------------------- Korisnici
+  /api/korisnici:
+    get:
+      tags: [Korisnici]
+      summary: Lista korisnika (ADMIN, NASTAVNIK)
+      description: Admin vidi sve korisnike; nastavnik samo aktivne studente.
+      parameters:
+        - name: uloga
+          in: query
+          schema: { $ref: "#/components/schemas/Uloga" }
+        - $ref: "#/components/parameters/Pretraga"
+        - $ref: "#/components/parameters/Stranica"
+        - $ref: "#/components/parameters/PoStranici"
+      responses:
+        "200":
+          description: Strana korisnika.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OmotacStranice"
+                  - properties:
+                      podaci:
+                        properties:
+                          stavke: { type: array, items: { $ref: "#/components/schemas/Korisnik" } }
+        "401": { $ref: "#/components/responses/Neautorizovan" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/korisnici/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Korisnici]
+      summary: Detalji korisnika (ADMIN)
+      responses:
+        "200":
+          description: Korisnik.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorKorisnik" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+    patch:
+      tags: [Korisnici]
+      summary: Promena uloge ili deaktivacija (ADMIN)
+      description: Deaktivacija odmah brise sve sesije korisnika. Admin ne moze menjati sopstveni nalog.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                uloga: { $ref: "#/components/schemas/Uloga" }
+                aktivan: { type: boolean }
+      responses:
+        "200":
+          description: Izmenjen korisnik.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorKorisnik" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  # ---------------------------------------------------------------- Predmeti
+  /api/predmeti:
+    get:
+      tags: [Predmeti]
+      summary: Lista predmeta
+      description: Admin vidi sve predmete, nastavnik one koje predaje, student one na koje je upisan.
+      parameters:
+        - $ref: "#/components/parameters/Pretraga"
+        - $ref: "#/components/parameters/Stranica"
+        - $ref: "#/components/parameters/PoStranici"
+      responses:
+        "200":
+          description: Strana predmeta.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OmotacStranice"
+                  - properties:
+                      podaci:
+                        properties:
+                          stavke: { type: array, items: { $ref: "#/components/schemas/Predmet" } }
+        "401": { $ref: "#/components/responses/Neautorizovan" }
+    post:
+      tags: [Predmeti]
+      summary: Kreiranje predmeta (ADMIN, NASTAVNIK)
+      description: Nastavnik koji kreira predmet automatski postaje njegov nastavnik.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZahtevPredmeta" }
+      responses:
+        "201":
+          description: Napravljen predmet.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorPredmet" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/predmeti/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Predmeti]
+      summary: Detalji predmeta (ucesnik predmeta)
+      responses:
+        "200":
+          description: Predmet.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorPredmet" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+    put:
+      tags: [Predmeti]
+      summary: Izmena predmeta (nastavnik predmeta)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZahtevPredmeta" }
+      responses:
+        "200":
+          description: Izmenjen predmet.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorPredmet" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+    delete:
+      tags: [Predmeti]
+      summary: Brisanje predmeta (ADMIN)
+      description: Brise predmet sa zadacima, timovima i metrikama. Nije dozvoljeno ako postoje ocene (409).
+      responses:
+        "200": { $ref: "#/components/responses/Poruka" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+
+  /api/predmeti/{id}/nastavnici:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Predmeti]
+      summary: Dodavanje nastavnika na predmet (nastavnik predmeta)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nastavnikId]
+              properties:
+                nastavnikId: { type: integer }
+      responses:
+        "201":
+          description: Dodat nastavnik.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uspeh: { const: true }
+                  podaci: { $ref: "#/components/schemas/OsnovniKorisnik" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/predmeti/{id}/nastavnici/{nastavnikId}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: nastavnikId
+        in: path
+        required: true
+        schema: { type: integer }
+    delete:
+      tags: [Predmeti]
+      summary: Uklanjanje nastavnika sa predmeta (nastavnik predmeta)
+      description: Poslednji nastavnik predmeta ne moze biti uklonjen (409).
+      responses:
+        "200": { $ref: "#/components/responses/Poruka" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+
+  /api/predmeti/{id}/studenti:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Predmeti]
+      summary: Upisani studenti (nastavnik predmeta)
+      parameters:
+        - $ref: "#/components/parameters/Pretraga"
+        - $ref: "#/components/parameters/Stranica"
+        - $ref: "#/components/parameters/PoStranici"
+      responses:
+        "200":
+          description: Strana upisa.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OmotacStranice"
+                  - properties:
+                      podaci:
+                        properties:
+                          stavke: { type: array, items: { $ref: "#/components/schemas/Upis" } }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+    post:
+      tags: [Predmeti]
+      summary: Upis studenta na predmet (nastavnik predmeta)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [studentId]
+              properties:
+                studentId: { type: integer }
+      responses:
+        "201":
+          description: Student je upisan.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uspeh: { const: true }
+                  podaci: { $ref: "#/components/schemas/Upis" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/predmeti/{id}/studenti/{studentId}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: studentId
+        in: path
+        required: true
+        schema: { type: integer }
+    delete:
+      tags: [Predmeti]
+      summary: Ispis studenta sa predmeta (nastavnik predmeta)
+      description: Student koji je clan tima na predmetu ne moze biti ispisan (409).
+      responses:
+        "200": { $ref: "#/components/responses/Poruka" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+
+  # ---------------------------------------------------------------- Zadaci i rubrika
+  /api/predmeti/{id}/zadaci:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Zadaci i rubrika]
+      summary: Zadaci predmeta (ucesnik predmeta)
+      responses:
+        "200":
+          description: Zadaci poredjani po roku.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uspeh: { const: true }
+                  podaci: { type: array, items: { $ref: "#/components/schemas/Zadatak" } }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+    post:
+      tags: [Zadaci i rubrika]
+      summary: Kreiranje zadatka (nastavnik predmeta)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZahtevZadatka" }
+      responses:
+        "201":
+          description: Napravljen zadatak.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorZadatak" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/zadaci/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Zadaci i rubrika]
+      summary: Detalji zadatka (ucesnik predmeta)
+      responses:
+        "200":
+          description: Zadatak sa rubrikom i osnovnim podacima o predmetu.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorZadatak" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+    put:
+      tags: [Zadaci i rubrika]
+      summary: Izmena zadatka (nastavnik predmeta)
+      description: Najveca velicina tima ne sme biti manja od broja clanova postojecih timova (409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZahtevZadatka" }
+      responses:
+        "200":
+          description: Izmenjen zadatak.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorZadatak" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+    delete:
+      tags: [Zadaci i rubrika]
+      summary: Brisanje zadatka (nastavnik predmeta)
+      description: Brise zadatak sa timovima i metrikama. Nije dozvoljeno ako postoje ocene (409).
+      responses:
+        "200": { $ref: "#/components/responses/Poruka" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+
+  /api/zadaci/{id}/kriterijumi:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Zadaci i rubrika]
+      summary: Rubrika zadatka (ucesnik predmeta)
+      responses:
+        "200":
+          description: Rubrika.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorRubrika" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+    put:
+      tags: [Zadaci i rubrika]
+      summary: Zamena cele rubrike (nastavnik predmeta)
+      description: Redosled kriterijuma odgovara redosledu u listi. Nije dozvoljeno ako postoje ocene (409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kriterijumi]
+              properties:
+                kriterijumi:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: object
+                    required: [naziv, maksPoena]
+                    properties:
+                      naziv: { type: string, maxLength: 150, example: Funkcionalnost }
+                      opis: { type: [string, "null"], maxLength: 2000 }
+                      maksPoena: { type: integer, minimum: 1, maximum: 1000, example: 40 }
+      responses:
+        "200":
+          description: Nova rubrika.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorRubrika" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  # ---------------------------------------------------------------- Timovi
+  /api/zadaci/{id}/slobodni-studenti:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Timovi]
+      summary: Studenti bez tima na zadatku (ucesnik predmeta)
+      description: Aktivni studenti upisani na predmet koji jos nemaju tim na ovom zadatku - za izbor saigraca.
+      parameters:
+        - $ref: "#/components/parameters/Pretraga"
+        - $ref: "#/components/parameters/Stranica"
+        - $ref: "#/components/parameters/PoStranici"
+      responses:
+        "200":
+          description: Strana studenata.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OmotacStranice"
+                  - properties:
+                      podaci:
+                        properties:
+                          stavke: { type: array, items: { $ref: "#/components/schemas/OsnovniKorisnik" } }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+
+  /api/zadaci/{id}/timovi:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Timovi]
+      summary: Timovi zadatka (ucesnik predmeta)
+      description: Nastavnik dobija pun prikaz (`Tim`); student samo nazive i clanove (`TimZaStudente`).
+      parameters:
+        - $ref: "#/components/parameters/Pretraga"
+        - $ref: "#/components/parameters/Stranica"
+        - $ref: "#/components/parameters/PoStranici"
+      responses:
+        "200":
+          description: Strana timova.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OmotacStranice"
+                  - properties:
+                      podaci:
+                        properties:
+                          stavke:
+                            type: array
+                            items:
+                              oneOf:
+                                - $ref: "#/components/schemas/Tim"
+                                - $ref: "#/components/schemas/TimZaStudente"
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+    post:
+      tags: [Timovi]
+      summary: Kreiranje tima (STUDENT)
+      description: |
+        Autor tima se dodaje automatski. Svi clanovi moraju biti aktivni studenti upisani na predmet,
+        bez tima na ovom zadatku. Posle roka zadatka timovi se vise ne mogu praviti (409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [naziv]
+              properties:
+                naziv: { type: string, maxLength: 100, example: Tim Gama }
+                clanovi:
+                  type: array
+                  description: Id-jevi ostalih clanova (bez autora).
+                  items: { type: integer }
+                  uniqueItems: true
+                  maxItems: 9
+      responses:
+        "201":
+          description: Napravljen tim.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorTim" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/timovi/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Timovi]
+      summary: Detalji tima (clanovi tima, nastavnik predmeta)
+      description: Studentima je `ocena` null dok ocena nije objavljena.
+      responses:
+        "200":
+          description: Tim.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorTim" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+    patch:
+      tags: [Timovi]
+      summary: Promena naziva tima (clanovi tima, nastavnik predmeta)
+      description: Studenti ne mogu menjati tim posle roka zadatka ni kada je tim ocenjen (409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [naziv]
+              properties:
+                naziv: { type: string, maxLength: 100 }
+      responses:
+        "200":
+          description: Izmenjen tim.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorTim" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+    delete:
+      tags: [Timovi]
+      summary: Brisanje tima
+      description: |
+        Autor tima brise tim pre roka dok nema prijavljen repozitorijum; nastavnik predmeta
+        dok tim nema ocenu. Ostali dobijaju 403, a prekrsena pravila 409.
+      responses:
+        "200": { $ref: "#/components/responses/Poruka" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+
+  /api/timovi/{id}/clanovi:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Timovi]
+      summary: Dodavanje clana (clanovi tima, nastavnik predmeta)
+      description: Vazi ista pravila kao pri kreiranju tima, plus najveca velicina tima.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [korisnikId]
+              properties:
+                korisnikId: { type: integer }
+      responses:
+        "201":
+          description: Azuriran tim.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorTim" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/timovi/{id}/clanovi/{korisnikId}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: korisnikId
+        in: path
+        required: true
+        schema: { type: integer }
+    delete:
+      tags: [Timovi]
+      summary: Uklanjanje clana ili napustanje tima
+      description: |
+        Student moze da napusti tim, autor da ukloni druge clanove, nastavnik bilo koga osim autora.
+        Autor ne moze napustiti tim niti biti uklonjen (409) - umesto toga se brise ceo tim.
+      responses:
+        "200": { $ref: "#/components/responses/Poruka" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+
+  # ---------------------------------------------------------------- Repozitorijumi
+  /api/timovi/{id}/repozitorijum:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Repozitorijumi]
+      summary: Prijavljeni repozitorijum tima (clanovi tima, nastavnik predmeta)
+      responses:
+        "200":
+          description: Repozitorijum.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorRepozitorijum" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+    post:
+      tags: [Repozitorijumi]
+      summary: Prijava repozitorijuma (clan tima)
+      description: |
+        Repozitorijum mora postojati na GitHub-u, biti javan i imati najvise 2000 komitova,
+        1000 pull zahteva i 1000 tiketa. Prijava posle roka je dozvoljena, ali dobija `kasni: true`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZahtevRepozitorijuma" }
+      responses:
+        "201":
+          description: Prijavljen repozitorijum (ceka pregled).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorRepozitorijum" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+        "502": { $ref: "#/components/responses/GreskaGithub" }
+    put:
+      tags: [Repozitorijumi]
+      summary: Izmena prijave (clan tima)
+      description: |
+        Moguca dok prijava ceka pregled ili je odbijena; prijava se ponovo salje na pregled.
+        Ako je prijavljen drugi repozitorijum, stare metrike se brisu.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZahtevRepozitorijuma" }
+      responses:
+        "200":
+          description: Izmenjena prijava.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorRepozitorijum" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+        "502": { $ref: "#/components/responses/GreskaGithub" }
+
+  /api/prijave:
+    get:
+      tags: [Repozitorijumi]
+      summary: Prijave repozitorijuma za pregled (ADMIN, NASTAVNIK)
+      description: Nastavnik vidi prijave sa predmeta koje predaje, admin sve. Poredjane od najstarije.
+      parameters:
+        - name: statusPrijave
+          in: query
+          schema: { $ref: "#/components/schemas/StatusPrijave" }
+        - $ref: "#/components/parameters/Stranica"
+        - $ref: "#/components/parameters/PoStranici"
+      responses:
+        "200":
+          description: Strana prijava.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OmotacStranice"
+                  - properties:
+                      podaci:
+                        properties:
+                          stavke: { type: array, items: { $ref: "#/components/schemas/Prijava" } }
+        "401": { $ref: "#/components/responses/Neautorizovan" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/repozitorijumi/{id}/pregled:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Repozitorijumi]
+      summary: Odobravanje ili odbijanje prijave (nastavnik predmeta)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [statusPrijave]
+              properties:
+                statusPrijave: { type: string, enum: [ODOBRENA, ODBIJENA] }
+                razlogOdbijanja:
+                  type: string
+                  maxLength: 2000
+                  description: Obavezan kada je statusPrijave ODBIJENA.
+      responses:
+        "200":
+          description: Pregledana prijava.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorRepozitorijum" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/repozitorijumi/{id}/sinhronizacija:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Repozitorijumi]
+      summary: Sinhronizacija sa GitHub-om (clanovi tima, nastavnik predmeta)
+      description: |
+        Sinhrono povlaci komitove glavne grane, pull zahteve i tikete; ponovna sinhronizacija ne pravi
+        duplikate. Moguca samo za odobren repozitorijum (409); prevelik repozitorijum vraca 409.
+      responses:
+        "200":
+          description: Sinhronizacija je uspela.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uspeh: { const: true }
+                  podaci:
+                    type: object
+                    properties:
+                      repozitorijum: { $ref: "#/components/schemas/Repozitorijum" }
+                      povuceno:
+                        type: object
+                        properties:
+                          komitovi: { type: integer, example: 62 }
+                          pullZahtevi: { type: integer, example: 23 }
+                          tiketi: { type: integer, example: 21 }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "502": { $ref: "#/components/responses/GreskaGithub" }
+
+  # ---------------------------------------------------------------- Metrike
+  /api/repozitorijumi/{id}/komitovi:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Metrike]
+      summary: Komitovi (clanovi tima, nastavnik predmeta)
+      parameters:
+        - $ref: "#/components/parameters/AutorId"
+        - $ref: "#/components/parameters/Od"
+        - $ref: "#/components/parameters/Do"
+        - $ref: "#/components/parameters/Stranica"
+        - $ref: "#/components/parameters/PoStranici"
+      responses:
+        "200":
+          description: Komitovi od najnovijeg.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OmotacStranice"
+                  - properties:
+                      podaci:
+                        properties:
+                          stavke: { type: array, items: { $ref: "#/components/schemas/Komit" } }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/repozitorijumi/{id}/pull-zahtevi:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Metrike]
+      summary: Pull zahtevi (clanovi tima, nastavnik predmeta)
+      parameters:
+        - name: stanje
+          in: query
+          schema: { type: string, enum: [OTVOREN, ZATVOREN, SPOJEN] }
+        - $ref: "#/components/parameters/AutorId"
+        - $ref: "#/components/parameters/Od"
+        - $ref: "#/components/parameters/Do"
+        - $ref: "#/components/parameters/Stranica"
+        - $ref: "#/components/parameters/PoStranici"
+      responses:
+        "200":
+          description: Pull zahtevi od najnovijeg.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OmotacStranice"
+                  - properties:
+                      podaci:
+                        properties:
+                          stavke: { type: array, items: { $ref: "#/components/schemas/PullZahtev" } }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/repozitorijumi/{id}/tiketi:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Metrike]
+      summary: Tiketi - GitHub issues (clanovi tima, nastavnik predmeta)
+      parameters:
+        - name: stanje
+          in: query
+          schema: { type: string, enum: [OTVOREN, ZATVOREN] }
+        - $ref: "#/components/parameters/AutorId"
+        - $ref: "#/components/parameters/Od"
+        - $ref: "#/components/parameters/Do"
+        - $ref: "#/components/parameters/Stranica"
+        - $ref: "#/components/parameters/PoStranici"
+      responses:
+        "200":
+          description: Tiketi od najnovijeg.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OmotacStranice"
+                  - properties:
+                      podaci:
+                        properties:
+                          stavke: { type: array, items: { $ref: "#/components/schemas/Tiket" } }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/repozitorijumi/{id}/doprinos:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Metrike]
+      summary: Doprinos clanova tima (clanovi tima, nastavnik predmeta)
+      description: |
+        Po clanu: komitovi i udeo u procentima, dodate/obrisane linije, pull zahtevi i tiketi.
+        Autori koji nisu clanovi tima (ili GitHub nalog nije povezan ni sa jednim korisnikom) su u `ostaliAutori`.
+      parameters:
+        - $ref: "#/components/parameters/Od"
+        - $ref: "#/components/parameters/Do"
+      responses:
+        "200":
+          description: Doprinos.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uspeh: { const: true }
+                  podaci: { $ref: "#/components/schemas/Doprinos" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  # ---------------------------------------------------------------- Ocene
+  /api/timovi/{id}/ocena:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Ocene]
+      summary: Ocena tima
+      description: Nastavnik predmeta vidi i nacrt; clanovi tima samo objavljenu ocenu (inace 404).
+      responses:
+        "200":
+          description: Ocena.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorOcena" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+    put:
+      tags: [Ocene]
+      summary: Kreiranje ili izmena ocene (nastavnik predmeta)
+      description: |
+        Poslate stavke zamenjuju prethodne. Tim se ocenjuje tek kada mu je repozitorijum odobren (409).
+        Nacrt moze biti delimican; objavljena ocena mora i posle izmene da sadrzi sve kriterijume (409)
+        i ostaje objavljena.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stavke]
+              properties:
+                stavke:
+                  type: array
+                  items:
+                    type: object
+                    required: [kriterijumId, poeni]
+                    properties:
+                      kriterijumId: { type: integer }
+                      poeni: { type: integer, minimum: 0, description: "Najvise maksPoena kriterijuma." }
+      responses:
+        "200":
+          description: Izmenjena ocena.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorOcena" }
+        "201":
+          description: Napravljen nacrt ocene.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorOcena" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+    delete:
+      tags: [Ocene]
+      summary: Brisanje nacrta ocene (nastavnik predmeta)
+      description: Objavljena ocena se ne moze obrisati (409).
+      responses:
+        "200": { $ref: "#/components/responses/Poruka" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+
+  /api/timovi/{id}/ocena/objava:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Ocene]
+      summary: Objava ocene (nastavnik predmeta)
+      description: Moguca kada su ocenjeni svi kriterijumi rubrike (inace 409 sa spiskom neocenjenih).
+      responses:
+        "200":
+          description: Objavljena ocena.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorOcena" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "409": { $ref: "#/components/responses/Konflikt" }
+
+  # ---------------------------------------------------------------- Komentari
+  /api/timovi/{id}/komentari:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Komentari]
+      summary: Komentari na projekat tima (clanovi tima, nastavnik predmeta)
+      parameters:
+        - $ref: "#/components/parameters/Stranica"
+        - $ref: "#/components/parameters/PoStranici"
+      responses:
+        "200":
+          description: Komentari od najnovijeg.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/OmotacStranice"
+                  - properties:
+                      podaci:
+                        properties:
+                          stavke: { type: array, items: { $ref: "#/components/schemas/Komentar" } }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+    post:
+      tags: [Komentari]
+      summary: Novi komentar (nastavnik predmeta)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZahtevKomentara" }
+      responses:
+        "201":
+          description: Napravljen komentar.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorKomentar" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+
+  /api/komentari/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      tags: [Komentari]
+      summary: Izmena komentara (autor)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZahtevKomentara" }
+      responses:
+        "200":
+          description: Izmenjen komentar.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OdgovorKomentar" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+        "422": { $ref: "#/components/responses/NeispravniPodaci" }
+    delete:
+      tags: [Komentari]
+      summary: Brisanje komentara (autor, ADMIN)
+      responses:
+        "200": { $ref: "#/components/responses/Poruka" }
+        "403": { $ref: "#/components/responses/Zabranjeno" }
+        "404": { $ref: "#/components/responses/NijePronadjeno" }
+
+components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+      description: Token dobijen pri prijavi ili registraciji.
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    Stranica:
+      name: stranica
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PoStranici:
+      name: poStranici
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Pretraga:
+      name: pretraga
+      in: query
+      description: Deo imena, prezimena, email adrese ili naziva.
+      schema: { type: string }
+    AutorId:
+      name: autorId
+      in: query
+      description: Samo zapisi ovog korisnika.
+      schema: { type: integer }
+    Od:
+      name: od
+      in: query
+      description: Pocetak perioda (ISO 8601, npr. 2026-11-01T00:00:00Z).
+      schema: { type: string, format: date-time }
+    Do:
+      name: do
+      in: query
+      description: Kraj perioda (ISO 8601).
+      schema: { type: string, format: date-time }
+
+  responses:
+    Poruka:
+      description: Akcija je izvrsena.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              uspeh: { const: true }
+              podaci:
+                type: object
+                properties:
+                  poruka: { type: string }
+    Neautorizovan:
+      description: Nema tokena, token je neispravan ili je sesija istekla.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Greska" }
+          example: { uspeh: false, greska: { kod: NEAUTORIZOVAN, poruka: Potrebna je prijava. } }
+    Zabranjeno:
+      description: Korisnik nema pravo na akciju (ili je nalog deaktiviran - kod NALOG_DEAKTIVIRAN).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Greska" }
+          example: { uspeh: false, greska: { kod: ZABRANJENO, poruka: Nemate pravo da izvrsite ovu akciju. } }
+    NijePronadjeno:
+      description: Zapis ne postoji.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Greska" }
+          example: { uspeh: false, greska: { kod: NIJE_PRONADJENO, poruka: Trazeni zapis ne postoji. } }
+    Konflikt:
+      description: Duplikat ili prekrseno pravilo (npr. student vec ima tim, ocena vec postoji).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Greska" }
+          example: { uspeh: false, greska: { kod: KONFLIKT, poruka: Korisnik sa ovom email adresom vec postoji. } }
+    NeispravniPodaci:
+      description: Podaci nisu prosli validaciju; `detalji` sadrze greske po poljima.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Greska" }
+          example:
+            uspeh: false
+            greska:
+              kod: NEISPRAVNI_PODACI
+              poruka: Poslati podaci nisu ispravni.
+              detalji: { opste: [], poPoljima: { email: [Email nije ispravan.] } }
+    GreskaGithub:
+      description: GitHub nije dostupan ili token nije podesen.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Greska" }
+          example: { uspeh: false, greska: { kod: GRESKA_GITHUB, poruka: GitHub trenutno nije dostupan. Pokusajte ponovo. } }
+
+  schemas:
+    Greska:
+      type: object
+      properties:
+        uspeh: { const: false }
+        greska:
+          type: object
+          required: [kod, poruka]
+          properties:
+            kod:
+              type: string
+              enum:
+                [NEAUTORIZOVAN, ZABRANJENO, NALOG_DEAKTIVIRAN, NIJE_PRONADJENO, KONFLIKT, NEISPRAVNI_PODACI, GRESKA_GITHUB, INTERNA_GRESKA]
+            poruka: { type: string }
+            detalji:
+              type: object
+              properties:
+                opste: { type: array, items: { type: string } }
+                poPoljima:
+                  type: object
+                  additionalProperties: { type: array, items: { type: string } }
+
+    OmotacStranice:
+      type: object
+      properties:
+        uspeh: { const: true }
+        podaci:
+          type: object
+          properties:
+            stavke: { type: array, items: {} }
+            ukupno: { type: integer }
+            stranica: { type: integer }
+            poStranici: { type: integer }
+
+    Uloga:
+      type: string
+      enum: [ADMIN, NASTAVNIK, STUDENT]
+
+    Korisnik:
+      type: object
+      properties:
+        id: { type: integer }
+        email: { type: string, format: email }
+        ime: { type: string }
+        prezime: { type: string }
+        uloga: { $ref: "#/components/schemas/Uloga" }
+        aktivan: { type: boolean }
+        githubKorisnickoIme: { type: [string, "null"] }
+        datumKreiranja: { type: string, format: date-time }
+        datumIzmene: { type: string, format: date-time }
+
+    OsnovniKorisnik:
+      type: object
+      properties:
+        id: { type: integer }
+        ime: { type: string }
+        prezime: { type: string }
+        email: { type: string, format: email }
+        githubKorisnickoIme: { type: [string, "null"] }
+
+    ZahtevRegistracije:
+      type: object
+      required: [email, lozinka, ime, prezime]
+      properties:
+        email: { type: string, format: email, maxLength: 191, example: petar@student.rs }
+        lozinka: { type: string, minLength: 8, maxLength: 72 }
+        ime: { type: string, maxLength: 100, example: Petar }
+        prezime: { type: string, maxLength: 100, example: Petrovic }
+        githubKorisnickoIme: { type: string, maxLength: 39, example: petar-dev }
+
+    OdgovorPrijave:
+      type: object
+      properties:
+        uspeh: { const: true }
+        podaci:
+          type: object
+          properties:
+            token: { type: string }
+            istice: { type: string, format: date-time }
+            korisnik: { $ref: "#/components/schemas/Korisnik" }
+
+    OdgovorKorisnik:
+      type: object
+      properties:
+        uspeh: { const: true }
+        podaci: { $ref: "#/components/schemas/Korisnik" }
+
+    ZadatakStudenta:
+      type: object
+      properties:
+        id: { type: integer }
+        naslov: { type: string }
+        rok: { type: string, format: date-time }
+        maksVelicinaTima: { type: integer }
+        maksPoena: { type: integer, description: Zbir maksimalnih poena rubrike. }
+        predmet:
+          type: object
+          properties:
+            id: { type: integer }
+            sifra: { type: string }
+            naziv: { type: string }
+        tim:
+          type: [object, "null"]
+          properties:
+            id: { type: integer }
+            naziv: { type: string }
+            brojClanova: { type: integer }
+            repozitorijum:
+              type: [object, "null"]
+              properties:
+                id: { type: integer }
+                statusPrijave: { $ref: "#/components/schemas/StatusPrijave" }
+                statusSinhronizacije: { $ref: "#/components/schemas/StatusSinhronizacije" }
+            ocena:
+              type: [object, "null"]
+              properties:
+                ukupnoPoena: { type: integer }
+
+    ZahtevPredmeta:
+      type: object
+      required: [sifra, naziv, skolskaGodina]
+      properties:
+        sifra: { type: string, maxLength: 20, example: IT-350 }
+        naziv: { type: string, maxLength: 150, example: Internet tehnologije }
+        opis: { type: [string, "null"], maxLength: 5000 }
+        skolskaGodina: { type: string, pattern: '^\d{4}/\d{4}$', example: 2026/2027 }
+
+    Predmet:
+      type: object
+      properties:
+        id: { type: integer }
+        sifra: { type: string }
+        naziv: { type: string }
+        opis: { type: [string, "null"] }
+        skolskaGodina: { type: string }
+        datumKreiranja: { type: string, format: date-time }
+        datumIzmene: { type: string, format: date-time }
+        nastavnici:
+          type: array
+          items:
+            type: object
+            properties:
+              nastavnik: { $ref: "#/components/schemas/OsnovniKorisnik" }
+        _count:
+          type: object
+          properties:
+            upisi: { type: integer, description: Broj upisanih studenata. }
+            zadaci: { type: integer }
+
+    OdgovorPredmet:
+      type: object
+      properties:
+        uspeh: { const: true }
+        podaci: { $ref: "#/components/schemas/Predmet" }
+
+    Upis:
+      type: object
+      properties:
+        datumUpisa: { type: string, format: date-time }
+        student: { $ref: "#/components/schemas/OsnovniKorisnik" }
+
+    ZahtevZadatka:
+      type: object
+      required: [naslov, opis, rok, maksVelicinaTima]
+      properties:
+        naslov: { type: string, maxLength: 200, example: "Projekat: MVP veb aplikacija" }
+        opis: { type: string, maxLength: 10000 }
+        rok: { type: string, format: date-time, example: "2027-01-31T23:59:00Z" }
+        maksVelicinaTima: { type: integer, minimum: 1, maximum: 10, example: 3 }
+
+    Kriterijum:
+      type: object
+      properties:
+        id: { type: integer }
+        zadatakId: { type: integer }
+        naziv: { type: string }
+        opis: { type: [string, "null"] }
+        maksPoena: { type: integer }
+        redosled: { type: integer }
+
+    Zadatak:
+      type: object
+      properties:
+        id: { type: integer }
+        predmetId: { type: integer }
+        naslov: { type: string }
+        opis: { type: string }
+        rok: { type: string, format: date-time }
+        maksVelicinaTima: { type: integer }
+        datumKreiranja: { type: string, format: date-time }
+        datumIzmene: { type: string, format: date-time }
+        kriterijumi: { type: array, items: { $ref: "#/components/schemas/Kriterijum" } }
+        _count:
+          type: object
+          properties:
+            timovi: { type: integer }
+        predmet:
+          description: Samo u detaljima zadatka.
+          type: object
+          properties:
+            id: { type: integer }
+            sifra: { type: string }
+            naziv: { type: string }
+
+    OdgovorZadatak:
+      type: object
+      properties:
+        uspeh: { const: true }
+        podaci: { $ref: "#/components/schemas/Zadatak" }
+
+    OdgovorRubrika:
+      type: object
+      properties:
+        uspeh: { const: true }
+        podaci:
+          type: object
+          properties:
+            kriterijumi: { type: array, items: { $ref: "#/components/schemas/Kriterijum" } }
+            ukupnoPoena: { type: integer, example: 100 }
+
+    ClanTima:
+      type: object
+      properties:
+        datumPridruzivanja: { type: string, format: date-time }
+        korisnik: { $ref: "#/components/schemas/OsnovniKorisnik" }
+
+    TimZaStudente:
+      type: object
+      properties:
+        id: { type: integer }
+        naziv: { type: string }
+        clanovi: { type: array, items: { $ref: "#/components/schemas/ClanTima" } }
+
+    Tim:
+      type: object
+      properties:
+        id: { type: integer }
+        naziv: { type: string }
+        zadatakId: { type: integer }
+        datumKreiranja: { type: string, format: date-time }
+        kreirao: { $ref: "#/components/schemas/OsnovniKorisnik" }
+        clanovi: { type: array, items: { $ref: "#/components/schemas/ClanTima" } }
+        repozitorijum:
+          type: [object, "null"]
+          properties:
+            id: { type: integer }
+            adresa: { type: string }
+            statusPrijave: { $ref: "#/components/schemas/StatusPrijave" }
+            kasni: { type: boolean }
+            statusSinhronizacije: { $ref: "#/components/schemas/StatusSinhronizacije" }
+        ocena:
+          type: [object, "null"]
+          properties:
+            status: { type: string, enum: [NACRT, OBJAVLJENA] }
+            ukupnoPoena: { type: integer }
+        zadatak:
+          description: Samo u detaljima tima.
+          type: object
+          properties:
+            id: { type: integer }
+            naslov: { type: string }
+            rok: { type: string, format: date-time }
+            maksVelicinaTima: { type: integer }
+            predmetId: { type: integer }
+
+    OdgovorTim:
+      type: object
+      properties:
+        uspeh: { const: true }
+        podaci: { $ref: "#/components/schemas/Tim" }
+
+    StatusPrijave:
+      type: string
+      enum: [NA_CEKANJU, ODOBRENA, ODBIJENA]
+
+    StatusSinhronizacije:
+      type: string
+      enum: [NIJE_POKRENUTA, U_TOKU, USPESNA, NEUSPESNA]
+
+    ZahtevRepozitorijuma:
+      type: object
+      required: [adresa]
+      properties:
+        adresa:
+          type: string
+          maxLength: 255
+          description: Adresa u obliku https://github.com/vlasnik/naziv (dozvoljeni su .git i zavrsna kosa crta).
+          example: https://github.com/jonschlinkert/is-number
+
+    Repozitorijum:
+      type: object
+      properties:
+        id: { type: integer }
+        timId: { type: integer }
+        vlasnik: { type: string, example: jonschlinkert }
+        naziv: { type: string, example: is-number }
+        adresa: { type: string }
+        githubId: { type: [string, "null"], description: GitHub id repozitorijuma (broj kao tekst). }
+        statusPrijave: { $ref: "#/components/schemas/StatusPrijave" }
+        razlogOdbijanja: { type: [string, "null"] }
+        datumPrijave: { type: string, format: date-time }
+        kasni: { type: boolean, description: Prijava je stigla posle roka zadatka. }
+        pregledaoId: { type: [integer, "null"] }
+        datumPregleda: { type: [string, "null"], format: date-time }
+        statusSinhronizacije: { $ref: "#/components/schemas/StatusSinhronizacije" }
+        poslednjaSinhronizacija: { type: [string, "null"], format: date-time }
+        greskaSinhronizacije: { type: [string, "null"] }
+
+    Prijava:
+      allOf:
+        - $ref: "#/components/schemas/Repozitorijum"
+        - type: object
+          properties:
+            tim:
+              type: object
+              properties:
+                id: { type: integer }
+                naziv: { type: string }
+                zadatak:
+                  type: object
+                  properties:
+                    id: { type: integer }
+                    naslov: { type: string }
+                    rok: { type: string, format: date-time }
+                    predmet:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        sifra: { type: string }
+                        naziv: { type: string }
+
+    OdgovorRepozitorijum:
+      type: object
+      properties:
+        uspeh: { const: true }
+        podaci: { $ref: "#/components/schemas/Repozitorijum" }
+
+    Autor:
+      description: Korisnik platforme povezan preko GitHub korisnickog imena; null ako veza ne postoji.
+      oneOf:
+        - $ref: "#/components/schemas/OsnovniKorisnik"
+        - type: "null"
+
+    Komit:
+      type: object
+      properties:
+        id: { type: integer }
+        repozitorijumId: { type: integer }
+        hash: { type: string }
+        poruka: { type: string }
+        autorGithubIme: { type: [string, "null"] }
+        autorId: { type: [integer, "null"] }
+        dodateLinije: { type: integer }
+        obrisaneLinije: { type: integer }
+        vremeKomita: { type: string, format: date-time }
+        autor: { $ref: "#/components/schemas/Autor" }
+
+    PullZahtev:
+      type: object
+      properties:
+        id: { type: integer }
+        repozitorijumId: { type: integer }
+        broj: { type: integer }
+        naslov: { type: string }
+        stanje: { type: string, enum: [OTVOREN, ZATVOREN, SPOJEN] }
+        autorGithubIme: { type: string }
+        autorId: { type: [integer, "null"] }
+        datumOtvaranja: { type: string, format: date-time }
+        datumSpajanja: { type: [string, "null"], format: date-time }
+        datumZatvaranja: { type: [string, "null"], format: date-time }
+        autor: { $ref: "#/components/schemas/Autor" }
+
+    Tiket:
+      type: object
+      properties:
+        id: { type: integer }
+        repozitorijumId: { type: integer }
+        broj: { type: integer }
+        naslov: { type: string }
+        stanje: { type: string, enum: [OTVOREN, ZATVOREN] }
+        autorGithubIme: { type: string }
+        autorId: { type: [integer, "null"] }
+        datumOtvaranja: { type: string, format: date-time }
+        datumZatvaranja: { type: [string, "null"], format: date-time }
+        autor: { $ref: "#/components/schemas/Autor" }
+
+    StavkaDoprinosa:
+      type: object
+      properties:
+        komitovi: { type: integer }
+        udeoKomitova: { type: number, description: Procenat svih komitova u periodu. }
+        dodateLinije: { type: integer }
+        obrisaneLinije: { type: integer }
+        pullZahtevi:
+          type: object
+          properties:
+            ukupno: { type: integer }
+            spojeni: { type: integer }
+        tiketi:
+          type: object
+          properties:
+            ukupno: { type: integer }
+            zatvoreni: { type: integer }
+
+    Doprinos:
+      type: object
+      properties:
+        repozitorijum:
+          type: object
+          properties:
+            id: { type: integer }
+            adresa: { type: string }
+            statusSinhronizacije: { $ref: "#/components/schemas/StatusSinhronizacije" }
+            poslednjaSinhronizacija: { type: [string, "null"], format: date-time }
+        period:
+          type: object
+          properties:
+            od: { type: [string, "null"], format: date-time }
+            do: { type: [string, "null"], format: date-time }
+        ukupnoKomitova: { type: integer }
+        clanovi:
+          type: array
+          items:
+            allOf:
+              - type: object
+                properties:
+                  korisnik: { $ref: "#/components/schemas/OsnovniKorisnik" }
+              - $ref: "#/components/schemas/StavkaDoprinosa"
+        ostaliAutori:
+          type: array
+          items:
+            allOf:
+              - type: object
+                properties:
+                  githubIme: { type: string, description: '"nepoznat" ako GitHub nije povezao komit sa nalogom.' }
+              - $ref: "#/components/schemas/StavkaDoprinosa"
+
+    Ocena:
+      type: object
+      properties:
+        id: { type: integer }
+        timId: { type: integer }
+        ocenioId: { type: integer }
+        status: { type: string, enum: [NACRT, OBJAVLJENA] }
+        ukupnoPoena: { type: integer, example: 85 }
+        maksPoena: { type: integer, example: 100 }
+        datumObjave: { type: [string, "null"], format: date-time }
+        datumKreiranja: { type: string, format: date-time }
+        datumIzmene: { type: string, format: date-time }
+        ocenio: { $ref: "#/components/schemas/OsnovniKorisnik" }
+        stavke:
+          type: array
+          items:
+            type: object
+            properties:
+              kriterijum:
+                type: object
+                properties:
+                  id: { type: integer }
+                  naziv: { type: string }
+                  maksPoena: { type: integer }
+                  redosled: { type: integer }
+              poeni: { type: integer }
+        neocenjeniKriterijumi:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer }
+              naziv: { type: string }
+              maksPoena: { type: integer }
+
+    OdgovorOcena:
+      type: object
+      properties:
+        uspeh: { const: true }
+        podaci: { $ref: "#/components/schemas/Ocena" }
+
+    ZahtevKomentara:
+      type: object
+      required: [sadrzaj]
+      properties:
+        sadrzaj: { type: string, minLength: 1, maxLength: 5000, example: Dodajte README sa uputstvom za pokretanje. }
+
+    Komentar:
+      type: object
+      properties:
+        id: { type: integer }
+        timId: { type: integer }
+        autorId: { type: integer }
+        sadrzaj: { type: string }
+        datumKreiranja: { type: string, format: date-time }
+        datumIzmene: { type: string, format: date-time }
+        autor: { $ref: "#/components/schemas/OsnovniKorisnik" }
+
+    OdgovorKomentar:
+      type: object
+      properties:
+        uspeh: { const: true }
+        podaci: { $ref: "#/components/schemas/Komentar" }
