@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+/* Tamna tema: klasa "tamna" na <html> (izbor sa prekidaca), ili podesavanje sistema
+   kada korisnik jos nije birao (na <html> nema ni "tamna" ni "svetla"). */
+@custom-variant dark {
+  &:where(.tamna, .tamna *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not(.svetla), :root:not(.svetla) *) {
+      @slot;
+    }
+  }
+}
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+html {
+  color-scheme: light dark;
+}
+html.svetla {
+  color-scheme: light;
+}
+html.tamna {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+}
+
+/* Boje serija na grafikonima (redosled je deo provere razlikovanja za daltoniste - ne menjati ga).
+   Proverene validatorom na stvarnim pozadinama kartica: svetla #ffffff, tamna #0f172a. */
+:root {
+  --serija-1: #2a78d6;
+  --serija-2: #eb6834;
+  --serija-3: #1baf7a;
+  --serija-4: #eda100;
+  --serija-5: #e87ba4;
+  --serija-6: #008300;
+  --serija-7: #6250d6;
+  --serija-8: #e34948;
+  --serija-ostali: #64748b;
+  --grafikon-mreza: #e2e8f0;
+  --grafikon-tekst: #475569;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.svetla) {
+    --serija-1: #3987e5;
+    --serija-2: #d95926;
+    --serija-3: #199e70;
+    --serija-4: #c98500;
+    --serija-5: #d55181;
+    --serija-6: #008300;
+    --serija-7: #9085e9;
+    --serija-8: #e66767;
+    --grafikon-mreza: #1e293b;
+    --grafikon-tekst: #94a3b8;
+  }
+}
+:root.tamna {
+  --serija-1: #3987e5;
+  --serija-2: #d95926;
+  --serija-3: #199e70;
+  --serija-4: #c98500;
+  --serija-5: #d55181;
+  --serija-6: #008300;
+  --serija-7: #9085e9;
+  --serija-8: #e66767;
+  --grafikon-mreza: #1e293b;
+  --grafikon-tekst: #94a3b8;
+}

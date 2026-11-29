@@ -1,0 +1,22 @@
+{
+  "name": "veb",
+  "private": true,
+  "scripts": {
+    "razvoj": "next dev -p 4000",
+    "izgradnja": "next build",
+    "pokretanje": "next start -p 4000"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "recharts": "3.11.2"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3"
+  }
+}
